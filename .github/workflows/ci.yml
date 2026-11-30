@@ -50,12 +50,15 @@ jobs:
         shell: pwsh
         run: |
           Import-Module (Resolve-Path 'scoop-gh-proxy.psd1')
-          $r = [System.Management.Automation.CommandCompletion]::CompleteInput('scoop gh ', 10, $null)
+          # cursorIndex 必须 <= 输入长度，否则 CompleteInput 抛 "cursorIndex is not valid"
+          $line = 'scoop gh '
+          $r = [System.Management.Automation.CommandCompletion]::CompleteInput($line, $line.Length, $null)
           $items = @($r.CompletionMatches | ForEach-Object { $_.CompletionText })
           if ($items -notcontains 'download' -or $items -notcontains 'install') {
             throw "scoop gh 补全异常: $($items -join ' ')"
           }
-          $r2 = [System.Management.Automation.CommandCompletion]::CompleteInput('scoop gh install dust --arch ', 31, $null)
+          $line2 = 'scoop gh install dust --arch '
+          $r2 = [System.Management.Automation.CommandCompletion]::CompleteInput($line2, $line2.Length, $null)
           $arch = @($r2.CompletionMatches | ForEach-Object { $_.CompletionText })
           if ($arch -notcontains '64bit') { throw "arch 值补全异常: $($arch -join ' ')" }
           'Completion OK'
