@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 校验 UTF-8 BOM
+        shell: pwsh
+        run: |
+          $bytes = [System.IO.File]::ReadAllBytes('scoop-gh.ps1')
+          if (-not ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)) {
+            throw 'scoop-gh.ps1 缺少 UTF-8 BOM（PS 5.1 会把中文注释按 ANSI 解码而解析失败）'
+          }
+          'BOM OK'
+
+      - name: 语法检查
+        shell: pwsh
+        run: |
+          $err = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path 'scoop-gh.ps1'), [ref]$null, [ref]$err) | Out-Null
+          if ($err.Count) { $err | ForEach-Object { Write-Host $_ }; throw 'Parse error' }
+          'Syntax OK'
+
+      - name: 用法输出冒烟测试
+        shell: pwsh
+        run: |
+          $out = & ./scoop-gh.ps1 2>&1 | Out-String
+          if ($out -notmatch 'Usage: scoop gh') { throw "unexpected output: $out" }
+          'Usage OK'
