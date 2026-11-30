@@ -33,6 +33,8 @@ scoop gh install <app> --proxy=https://ghfast.top
 
 重复执行不会重复下载：下载前先按「原始 url 的 key」预检，全部命中就跳过（`-f` 可强制）；如果发现上一次留下的「前缀 url 的 key」副本，会顺手删掉，缓存里始终只有一份。
 
+选中的 manifest 与 `scoop cat` / `scoop install` 一致：多个 bucket 装了同名 manifest 时（例如 `3rd` 和 `sdoog` 都有 `StarRailCopilot`），按 `lib/buckets.ps1` 的 `Get-LocalBucket` 顺序（`buckets.json` 里的 known bucket 前插，其余按目录名排序）取第一个命中，不会把多份 manifest 混在一起。
+
 不含 GitHub 主机 URL 的包（`nodejs.org`、`aka.ms` 之类）会自动原样委托给普通 `scoop install`，不会被改写打断。
 
 ## 为什么必须做成子命令（Scoop 的扩展点排查）

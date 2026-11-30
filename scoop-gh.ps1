@@ -39,12 +39,33 @@ $hosts = 'github\.com', 'raw\.githubusercontent\.com', 'codeload\.github\.com',
 'objects\.githubusercontent\.com', 'github-releases\.githubusercontent\.com'
 $rx = '^https://(' + ($hosts -join '|') + ')/'
 
+# 复刻 lib/buckets.ps1 的 Get-LocalBucket 顺序：known bucket（buckets.json 里的）
+# 逐个前插到最前面，其余按目录名排序跟在后面。这样挑中的 manifest 与
+# `scoop cat <app>` / `scoop install <app>` 的 Find-AppBucket 完全一致。
+#
+# 别写成 `... | ForEach-Object { return $p }`：PowerShell 里 return 只结束当前
+# 迭代、不会跳出管道，多个 bucket 有同名 manifest 时会累积成数组，
+# 后面 `$c.url = ...` 对 Object[] 赋值就报 "The property 'url' cannot be found"。
+function Get-ScoopBucketOrder {
+    $names = [System.Collections.Generic.List[string]]@(
+        Get-ChildItem (Join-Path $scoopRoot 'buckets') -Directory | Select-Object -ExpandProperty Name)
+    $knownJson = Join-Path $scoopRoot 'apps\scoop\current\buckets.json'
+    if (Test-Path $knownJson) {
+        $known = @((Get-Content $knownJson -Raw | ConvertFrom-Json).PSObject.Properties.Name)
+        for ($i = $known.Count - 1; $i -ge 0; $i--) {
+            $n = $known[$i]
+            if ($names.Contains($n)) { [void]$names.Remove($n); $names.Insert(0, $n) }
+        }
+    }
+    return $names
+}
+
 function Find-ManifestFile($name) {
-    Get-ChildItem (Join-Path $scoopRoot 'buckets') -Directory |
-    Sort-Object Name | ForEach-Object {
-        $p = Join-Path $_.FullName "bucket\$name.json"
+    foreach ($b in Get-ScoopBucketOrder) {
+        $p = Join-Path $scoopRoot "buckets\$b\bucket\$name.json"
         if (Test-Path $p) { return $p }
     }
+    return $null
 }
 
 # 复刻 lib/core.ps1 的 cache_path 命名：<app>#<version>#<sha256(url)[:7]><ext>
