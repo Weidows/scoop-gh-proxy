@@ -33,6 +33,10 @@ jobs:
       - name: 用法输出冒烟测试
         shell: pwsh
         run: |
-          $out = & ./scoop-gh.ps1 2>&1 | Out-String
+          # Write-Host 走 information stream(6)，必须用 *>&1 才能捕获
+          $out = & ./scoop-gh.ps1 *>&1 | Out-String
+          $code = $LASTEXITCODE
+          $global:LASTEXITCODE = 0          # 无参数的用法分支会 exit 1，别让它污染本 step 的退出码
           if ($out -notmatch 'Usage: scoop gh') { throw "unexpected output: $out" }
+          if ($code -ne 1) { throw "expected exit code 1, got $code" }
           'Usage OK'
