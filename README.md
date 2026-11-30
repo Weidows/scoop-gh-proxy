@@ -47,6 +47,29 @@ Checking hash of dust-v1.2.8-x86_64-pc-windows-msvc.zip... OK.
 
 `c69fdbb` 正是 `sha256(原始 url)[:7]`，所以后续 `scoop install dust` 命中缓存。
 
+## 自动补全（配合 scoop-completion）
+
+补全功能已包含在本 app 里（`psmodule` 声明），安装后 `scoop gh` 的子命令、包名、开关都能 Tab 补全。
+
+前提：装 `scoop-completion`，并且**导入顺序必须是先它、后本模块**：
+
+```powershell
+Import-Module scoop-completion
+Import-Module scoop-gh-proxy
+```
+
+原因：PowerShell 对同一个 native command 只保留**最后一个** `Register-ArgumentCompleter`，scoop-completion 自己的补全器不认识 `gh`（它的 `ScoopCommands` 是硬编码表、没有扩展 API），所以本模块注册一个补全器，把非 `gh` 的行原样转发回它的 `ScoopTabExpansion`。顺序反了就会被 scoop-completion 静默覆盖。
+
+支持：
+
+| 输入 | 补全内容 |
+|---|---|
+| `scoop gh ` | `download` `install` |
+| `scoop gh download du` | 包名（远端 bucket + 已装） |
+| `scoop gh install dust -` | `--arch --force --global --independent --no-cache --no-update-scoop --proxy --skip-hash-check` |
+| `scoop gh install dust --arch ` | `32bit 64bit arm64` |
+| `scoop gh install dust --arch=` | `--arch=32bit --arch=64bit --arch=arm64` |
+
 ## 注意
 
 - 脚本文件必须存成 **UTF-8 带 BOM**。无 BOM 时 PS 5.1 会把中文注释按 ANSI 解码，在 `param()` 的 `)` 处报 `ParserError: UnexpectedToken`。
