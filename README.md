@@ -31,6 +31,8 @@ scoop gh install <app> --proxy=https://ghfast.top
 
 第 3 步是关键：改完之后 `scoop install <app>` 会直接 `Loading ... from cache`，而且应用仍挂在原 bucket 上（不像 `scoop install <临时 json>` 会把 Source 记成临时路径）。
 
+重复执行不会重复下载：下载前先按「原始 url 的 key」预检，全部命中就跳过（`-f` 可强制）；如果发现上一次留下的「前缀 url 的 key」副本，会顺手删掉，缓存里始终只有一份。
+
 不含 GitHub 主机 URL 的包（`nodejs.org`、`aka.ms` 之类）会自动原样委托给普通 `scoop install`，不会被改写打断。
 
 ## 已验证
