@@ -15,19 +15,24 @@ jobs:
       - name: 校验 UTF-8 BOM
         shell: pwsh
         run: |
-          $bytes = [System.IO.File]::ReadAllBytes('scoop-gh.ps1')
-          if (-not ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)) {
-            throw 'scoop-gh.ps1 缺少 UTF-8 BOM（PS 5.1 会把中文注释按 ANSI 解码而解析失败）'
+          foreach ($f in @('scoop-gh.ps1', 'scoop-gh-proxy.psm1', 'scoop-gh-proxy.psd1')) {
+            $bytes = [System.IO.File]::ReadAllBytes($f)
+            if (-not ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)) {
+              throw "$f 缺少 UTF-8 BOM（PS 5.1 会把中文注释按 ANSI 解码而解析失败）"
+            }
           }
           'BOM OK'
 
       - name: 语法检查
         shell: pwsh
         run: |
-          $err = $null
-          [System.Management.Automation.Language.Parser]::ParseFile(
-            (Resolve-Path 'scoop-gh.ps1'), [ref]$null, [ref]$err) | Out-Null
-          if ($err.Count) { $err | ForEach-Object { Write-Host $_ }; throw 'Parse error' }
+          foreach ($f in @('scoop-gh.ps1', 'scoop-gh-proxy.psm1')) {
+            $err = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path $f), [ref]$null, [ref]$err) | Out-Null
+            if ($err.Count) { $err | ForEach-Object { Write-Host $_ }; throw "Parse error in $f" }
+          }
+          $null = Test-ModuleManifest (Resolve-Path 'scoop-gh-proxy.psd1')
           'Syntax OK'
 
       - name: 用法输出冒烟测试
@@ -40,3 +45,17 @@ jobs:
           if ($out -notmatch 'Usage: scoop gh') { throw "unexpected output: $out" }
           if ($code -ne 1) { throw "expected exit code 1, got $code" }
           'Usage OK'
+
+      - name: 补全模块冒烟测试
+        shell: pwsh
+        run: |
+          Import-Module (Resolve-Path 'scoop-gh-proxy.psd1')
+          $r = [System.Management.Automation.CommandCompletion]::CompleteInput('scoop gh ', 10, $null)
+          $items = @($r.CompletionMatches | ForEach-Object { $_.CompletionText })
+          if ($items -notcontains 'download' -or $items -notcontains 'install') {
+            throw "scoop gh 补全异常: $($items -join ' ')"
+          }
+          $r2 = [System.Management.Automation.CommandCompletion]::CompleteInput('scoop gh install dust --arch ', 31, $null)
+          $arch = @($r2.CompletionMatches | ForEach-Object { $_.CompletionText })
+          if ($arch -notcontains '64bit') { throw "arch 值补全异常: $($arch -join ' ')" }
+          'Completion OK'
