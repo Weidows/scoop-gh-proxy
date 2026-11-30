@@ -69,11 +69,26 @@ $raw = Get-Content $mf -Raw -Encoding UTF8
 $manifest = $raw | ConvertFrom-Json
 $version = $manifest.version
 
-# url 容器：根 + architecture.<arch>
+# 与 scoop 的 arch_specific 'url' 语义保持一致：
+# 有 architecture.<arch>.url 就只用它，否则回退根 url。别把所有架构都算进来，
+# 否则缓存预检会因为「另一个架构从没下过」而误判成需要下载。
+function Get-TargetArch($rest) {
+    for ($i = 0; $i -lt $rest.Count; $i++) {
+        if ($rest[$i] -match '^--arch=(.+)$') { return $Matches[1] }
+        if (($rest[$i] -eq '-a' -or $rest[$i] -eq '--arch') -and ($i + 1) -lt $rest.Count) { return $rest[$i + 1] }
+    }
+    if (Get-Command Get-DefaultArchitecture -ErrorAction SilentlyContinue) { return (Get-DefaultArchitecture) }
+    if (${env:ProgramFiles(Arm)}) { return 'arm64' }
+    if ([System.Environment]::Is64BitOperatingSystem) { return '64bit' }
+    return '32bit'
+}
+
+$arch = Get-TargetArch $args2
 $containers = New-Object System.Collections.ArrayList
-[void]$containers.Add($manifest)
-if ($manifest.architecture) {
-    foreach ($p in $manifest.architecture.PSObject.Properties) { [void]$containers.Add($p.Value) }
+if ($manifest.architecture -and $manifest.architecture.$arch -and $manifest.architecture.$arch.url) {
+    [void]$containers.Add($manifest.architecture.$arch)
+} else {
+    [void]$containers.Add($manifest)
 }
 
 $map = New-Object System.Collections.ArrayList   # @(originalUrl, proxiedUrl)
@@ -106,19 +121,43 @@ $tmpJson = Join-Path $tmpDir "$App.json"
 $manifest | ConvertTo-Json -Depth 32 | Set-Content -Path $tmpJson -Encoding UTF8
 
 Write-Host "[$App] rewriting $($map.Count) url(s) -> $Prefix" -ForegroundColor Cyan
-$dlArgs = @()
-foreach ($a in $args2) { if ($a -ne '-f' -and $a -ne '--force' -and $a -ne '') { $dlArgs += $a } }
-if (!$noUpdate) { $dlArgs += '-u' }     # 别在下载前触发 scoop 自更新
-& $scoopPs1 download $tmpJson @dlArgs
-if ($LASTEXITCODE -ne 0) { Write-Host 'download via proxy failed' -ForegroundColor Red; exit $LASTEXITCODE }
 
-# 缓存改名：改写后 url 的 key -> 原 url 的 key（普通 install 查的是后者）
+# --- 缓存预检 ---------------------------------------------------------------
+# 普通 scoop install 查的是「原始 url」的 key，本插件下载时用的是「前缀 url」的 key。
+# 每次运行先对齐：原始 key 已存在 -> 删掉前缀 key 的重复文件；全部命中 -> 不再下载。
+$force = ($args2 -contains '-f') -or ($args2 -contains '--force')
+$pending = New-Object System.Collections.ArrayList
 foreach ($pair in $map) {
     $src = Join-Path $scoopRoot ('cache\' + (CacheKey $App $version $pair[1]))
     $dst = Join-Path $scoopRoot ('cache\' + (CacheKey $App $version $pair[0]))
-    if ((Test-Path $src) -and !(Test-Path $dst)) {
-        Move-Item $src $dst -Force
-        Write-Host "[$App] cache -> $(Split-Path $dst -Leaf)" -ForegroundColor DarkGray
+    if ((Test-Path $src) -and (Test-Path $dst)) {
+        Remove-Item $src -Force
+        Write-Host "[$App] removed duplicate cache: $(Split-Path $src -Leaf)" -ForegroundColor DarkGray
+    }
+    if (!(Test-Path $dst)) { [void]$pending.Add($pair) }
+}
+
+if ($pending.Count -eq 0 -and !$force) {
+    Write-Host "[$App] already cached, skip download" -ForegroundColor Green
+} else {
+    $dlArgs = @()
+    foreach ($a in $args2) { if ($a -ne '-f' -and $a -ne '--force' -and $a -ne '') { $dlArgs += $a } }
+    if (!$noUpdate) { $dlArgs += '-u' }     # 别在下载前触发 scoop 自更新
+    & $scoopPs1 download $tmpJson @dlArgs
+    if ($LASTEXITCODE -ne 0) { Write-Host 'download via proxy failed' -ForegroundColor Red; exit $LASTEXITCODE }
+
+    # 缓存改名：改写后 url 的 key -> 原 url 的 key（普通 install 查的是后者）
+    foreach ($pair in $map) {
+        $src = Join-Path $scoopRoot ('cache\' + (CacheKey $App $version $pair[1]))
+        $dst = Join-Path $scoopRoot ('cache\' + (CacheKey $App $version $pair[0]))
+        if (!(Test-Path $src)) { continue }
+        if (Test-Path $dst) {
+            Remove-Item $src -Force
+            Write-Host "[$App] removed duplicate cache: $(Split-Path $src -Leaf)" -ForegroundColor DarkGray
+        } else {
+            Move-Item $src $dst -Force
+            Write-Host "[$App] cache -> $(Split-Path $dst -Leaf)" -ForegroundColor DarkGray
+        }
     }
 }
 
