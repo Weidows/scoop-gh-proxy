@@ -2,7 +2,7 @@
 
 让 Scoop 下载 GitHub 资源时走 URL 前缀网关（默认 `https://gh-proxy.com`）的 scoop 子命令插件。
 
-Scoop 本身没有 URL 改写能力，Clash 之类的 L3/L4 代理也做不到 —— 前缀网关是 `https://<网关>/<完整原 URL>` 形式的转发器，改写点只能在「发起方拼 URL 的那一层」。本插件挂在 Scoop 官方的子命令扩展点上（`lib/commands.ps1` 的 `command_files` 会扫描 `~/scoop/shims/scoop-*.ps1`），不改动 Scoop 任何源码。
+Scoop 本身没有 URL 改写能力，Clash 之类的 L3/L4 代理也做不到 —— 前缀网关是 `https://<网关>/<完整原 URL>` 形式的转发器，改写点只能在「发起方拼 URL 的那一层」。本插件挂在 Scoop 官方的子命令扩展点上（`lib/commands.ps1` 的 `command_files` 会扫描 `~/scoop/shims/scoop-*.ps1`），不改动 Scoop 任何源码。为什么只有这一个口子，见下面「为什么必须做成子命令」。
 
 ## 安装
 
@@ -35,14 +35,74 @@ scoop gh install <app> --proxy=https://ghfast.top
 
 不含 GitHub 主机 URL 的包（`nodejs.org`、`aka.ms` 之类）会自动原样委托给普通 `scoop install`，不会被改写打断。
 
+## 为什么必须做成子命令（Scoop 的扩展点排查）
+
+Scoop 没有插件系统，也没有下载层 hook。子命令注入是唯一可用的扩展点，而且它是官方有意设计的，不是绕过去。
+
+以下基于 Scoop v0.6.0 官方库（`https://github.com/ScoopInstaller/Scoop`）实测：
+
+| 可能的扩展点 | 是否存在 | 为什么不能用 |
+|---|---|---|
+| 插件系统 | 不存在 | `grep -rn -i 'plugin' lib/ libexec/ bin/` 零命中 |
+| 下载 hook / 中间件 | 不存在 | 全仓 `hook` 只有 6 处，全是 manifest 的 `pre_install` / `post_install` / `pre_uninstall` / `post_uninstall` |
+| `scoop config` 里改写 URL 的键 | 不存在 | 共 36 个 key，没有一个是改写 URL 的 |
+| manifest 的 `mirror` / `fallback` 字段 | 不存在 | `lib/manifest.ps1` 里 url 相关字段只有 `'url'` |
+| `PROXY` 配置 | 存在，但不对 | `lib/download.ps1:560 setup_proxy` 设的是 `[net.webrequest]::defaultwebproxy`，网络层代理，不改 URL |
+| `PRIVATE_HOSTS` | 存在，但不对 | `lib/download.ps1:107` 只往请求头里塞 headers，不动 URL |
+| 环境变量 | 不对 | 只有 `SCOOP_CACHE` / `SCOOP_DEBUG` / `SCOOP_GH_TOKEN` / `SCOOP_GLOBAL` |
+
+`bin/scoop.ps1:4-7` 是硬编码 dot-source 四个 lib，`lib/` 下 19 个文件没有任何 glob 加载；`libexec/scoop-*.ps1` 也是固定清单。下载链路 `Invoke-ScoopDownload` → `Invoke-CachedDownload` → `Start-Download` → `Invoke-Download` 全程没有外部插入点。
+
+manifest 的 `pre_install` / `post_install`（`lib/install.ps1:143 Invoke-HookScript`）也帮不上——它在 `Invoke-ScoopDownload` 之后才跑，那时文件已经下完了。
+
+### 唯一的口子
+
+```powershell
+function command_files {
+    (Get-ChildItem "$PSScriptRoot\..\libexec") + (Get-ChildItem "$scoopdir\shims") |
+    Where-Object 'scoop-.*?\.ps1$' -Property Name -Match
+}
+```
+
+`lib/commands.ps1:5-8` 同时扫 `libexec\` 和 `$scoopdir\shims\`，后者就是留给第三方子命令的。出处是 https://github.com/ScoopInstaller/Scoop/issues/304 「Extending scoop with custom commands」（2015-03-26 关闭），提议原文：
+
+> I propose that scoop be extended so that can run any commands called `scoop-*` … instead we could just walk the `$env:scoop/shims` path which will be much quicker. Additionally scoop commands could be installed using scoop itself eg. `scoop install scoop-foo` by having a manifest with `"bin": "scoop-foo.ps1"`.
+
+提交历史对得上：`e6e4b749 Added support for custom commands` → `7959c1cf Revert` → `53a6c680`（改用 `$scoopdir`）落地。
+
+官方自己的 `scoop alias`（`libexec/scoop-alias.ps1` → `lib/commands.ps1:add_alias`）就是往 `shims\scoop-<name>.ps1` 写脚本，机制完全相同。所以本插件的做法和官方 `scoop alias` 是同一层的东西。
+
+### 上游对这个需求的态度
+
+社区要了五年，官方一直不做：
+
+- https://github.com/ScoopInstaller/Scoop/issues/4264 「[Feature Request]: Fallback/mirrors/redirecting URLs」— **仍 open**，2021-02 开的，最新一条 2025-06-13 还在要
+- https://github.com/ScoopInstaller/Scoop/pull/4406 「Feature/support mirror configuration」— **closed 未合并**。作者的做法正是读 `config.json` 的 `mirrors` map 改写 url；维护者让他去提 mirror，作者回「What I want is to change the location of the package download through configuration」，然后 PR 就死了
+- https://github.com/ScoopInstaller/Scoop/issues/3858 「Redirecting a package URL」— closed
+- https://github.com/ScoopInstaller/Scoop/issues/4539 「Fallback urls when primary url is unavailable」— closed
+
+### 三种可能的落点
+
+1. 自建子命令（`scoop gh install`）—— 本项目，官方语义内，`scoop update` 不覆盖
+2. 改 `lib/core.ps1` 加 URL 前缀改写 —— 唯一能让普通 `scoop install` 自动生效的路，但每次 `scoop update` 都被 `git reset --hard origin/master` 冲掉
+3. 等官方做（issue #4264 已挂五年）
+
+> 国内常见的 gitee 镜像版 `scoop-installer/scoop` 恰恰打了这个补丁（`lib/core.ps1` 的 `Url_Proxy()` / `uProxy()`，`lib/download.ps1:91` 调用）。它不可用是因为按目标 IP **全量**前缀（非中国 IP 一律加），会打断 `nodejs.org`、`aka.ms` 等非 GitHub 源；但它证明这条路技术上成立，只是官方不接受。
+
 ## 已验证
 
 ```
 $ scoop gh download dust
-[dust] rewriting 3 url(s) -> https://gh-proxy.com
-Downloading https://gh-proxy.com/https://github.com/bootandy/dust/releases/download/v1.2.8/dust-v1.2.8-x86_64-pc-windows-msvc.zip (1.0 MB)...
+[dust] rewriting 1 url(s) -> https://gh-proxy.com
+INFO  Downloading 'dust' [64bit]
+dust-v1.2.8-x86_64-pc-windows-msvc.zip (1.0 MB) [====] 100%
 Checking hash of dust-v1.2.8-x86_64-pc-windows-msvc.zip... OK.
 [dust] cache -> dust#1.2.8#c69fdbb.zip
+[dust] cache ready; now run: scoop install dust
+
+$ scoop gh download dust          # 第二次
+[dust] rewriting 1 url(s) -> https://gh-proxy.com
+[dust] already cached, skip download
 ```
 
 `c69fdbb` 正是 `sha256(原始 url)[:7]`，所以后续 `scoop install dust` 命中缓存。
