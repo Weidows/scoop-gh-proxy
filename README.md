@@ -19,6 +19,10 @@ scoop install scoop-gh-proxy
 scoop gh install <app>                    # 一步：灌缓存 + 安装
 scoop gh download <app>                   # 只下载到 ~/scoop/cache
 scoop gh install <app> --proxy=https://ghfast.top
+scoop gh install <app> --retries=3        # 下载失败时的重试次数（默认 2）
+scoop gh install <app> --no-retry         # 不重试
+scoop gh install <app> --fallback-proxy=http://127.0.0.1:7890   # 指定重试时用的本地代理
+scoop gh install <app> --no-fallback-proxy                      # 重试时只原样重来，不切换代理
 ```
 
 参数会原样透传给底层的 `scoop download` / `scoop install`，例如 `-a 32bit`、`-s`。
@@ -36,6 +40,22 @@ scoop gh install <app> --proxy=https://ghfast.top
 选中的 manifest 与 `scoop cat` / `scoop install` 一致：多个 bucket 装了同名 manifest 时（例如 `3rd` 和 `sdoog` 都有 `StarRailCopilot`），按 `lib/buckets.ps1` 的 `Get-LocalBucket` 顺序（`buckets.json` 里的 known bucket 前插，其余按目录名排序）取第一个命中，不会把多份 manifest 混在一起。
 
 不含 GitHub 主机 URL 的包（`nodejs.org`、`aka.ms` 之类）会自动原样委托给普通 `scoop install`，不会被改写打断。
+
+## 失败重试
+
+Scoop 的下载链路没有重试：`lib/download.ps1:22-28` 一捕获异常就 `error` + `abort`，一次中断即整体失败。而实际下载里 TLS 握手中断是常态：本机实测 `update.code.visualstudio.com` 四次里有一次的握手直接被重置，直连和走本地代理都一样。
+
+所以本插件在调 `scoop` 之后加了一层有限次数的重试（默认 2 次，共 3 次尝试）：
+
+| 第几次 | 链路 |
+|---|---|
+| 1 | 完全按调用方的原状态（不改任何代理设置） |
+| 2 | 换成探测到的本地 HTTP 代理（env 里的 `HTTPS_PROXY`，否则探测 `127.0.0.1:7890/7897/10809`） |
+| 3 | 显式清掉代理直连 |
+
+每次重试前只清「不完整」的缓存（存在 `.download` / `.aria2` 控制文件的那份），已完整的文件保留、由 scoop 自己复核 hash。结束时还原调用方原有的代理设置。
+
+全部尝试失败时会列出还缺哪些 url，并且单独列出**没有改写**的非 GitHub 源——网关不覆盖这些主机，它们失败要单独排查。
 
 ## 为什么必须做成子命令（Scoop 的扩展点排查）
 
@@ -135,6 +155,8 @@ Import-Module scoop-gh-proxy
 ## 注意
 
 - 脚本文件必须存成 **UTF-8 带 BOM**。无 BOM 时 PS 5.1 会把中文注释按 ANSI 解码，在 `param()` 的 `)` 处报 `ParserError: UnexpectedToken`。
+- 运行时输出一律用英文：脚本注释可以是中文，但 `Write-Host` 的内容走控制台编码，中文在 MSYS/Git Bash 之类的管道里会变乱码。
+- **`scoop gh` 失败时 `$LASTEXITCODE` 仍是 0**，这是 scoop 本体的问题：`bin/scoop.ps1:41-48` 对子命令只 `exec` 不 `exit`，`scoop install 不存在的包` 也返回 0。要在脚本里判成败，抓输出里的 `cache ready` / `installed successfully`。
 - 网关对非 GitHub 主机普遍返回它自己的 404 页，所以不要把网关设成系统级反代或 PAC 默认出口。
 - 不会影响 `git clone` / bucket 更新这类 git 流量，那属于另一个改写点（`git config url.<网关>/<前缀>.insteadOf`，注意它会连 push 一起改写）。
 
