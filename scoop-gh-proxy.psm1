@@ -15,7 +15,8 @@ if (-not (Get-Module scoop-completion)) {
 # scoop gh 支持的开关（与 scoop-gh-proxy 实际透传的一致）
 $script:GhSubcommands = @('download', 'install')
 $script:GhLongParams = @('--arch', '--force', '--skip-hash-check', '--no-update-scoop',
-    '--global', '--independent', '--no-cache', '--proxy')
+    '--global', '--independent', '--no-cache', '--proxy',
+    '--retries', '--no-retry', '--fallback-proxy', '--no-fallback-proxy')
 $script:GhShortParams = @('-a', '-f', '-s', '-u', '-g', '-i', '-k')
 
 function script:Get-ScoopAliasNames {
@@ -84,6 +85,12 @@ function script:Get-GhCompletion($argList) {
     }
     if ($last -match '^--proxy=') {
         return @('--proxy=https://gh-proxy.com')
+    }
+    if ($last -match '^--fallback-proxy=') {
+        return @('--fallback-proxy=http://127.0.0.1:7890')
+    }
+    if ($last -match '^--retries=') {
+        return @('--retries=2')
     }
 
     # 正在补开关
