@@ -18,6 +18,9 @@ scoop install scoop-gh-proxy
 ```powershell
 scoop gh install <app>                    # 一步：灌缓存 + 安装
 scoop gh download <app>                   # 只下载到 ~/scoop/cache
+scoop gh update <app>                     # 一步：灌新版本缓存 + 更新
+scoop gh update '*'                       # 更新所有已装 app（逐个预下载）
+scoop gh update                           # 只更新 scoop 本体与 bucket（纯 git 流量）
 scoop gh install <app> --proxy=https://ghfast.top
 scoop gh install <app> --retries=3        # 下载失败时的重试次数（默认 2）
 scoop gh install <app> --no-retry         # 不重试
@@ -25,7 +28,7 @@ scoop gh install <app> --fallback-proxy=http://127.0.0.1:7890   # 指定重试�
 scoop gh install <app> --no-fallback-proxy                      # 重试时只原样重来，不切换代理
 ```
 
-参数会原样透传给底层的 `scoop download` / `scoop install`，例如 `-a 32bit`、`-s`。
+参数会原样透传给底层的 `scoop download` / `scoop install` / `scoop update`，例如 `-a 64bit`、`-s`、`-f`、`-g`。
 
 ## 工作原理
 
@@ -33,13 +36,28 @@ scoop gh install <app> --no-fallback-proxy                      # 重试时只�
 2. 调 `scoop download <临时 manifest>` —— 用官方下载器和 sha256 校验，不改内容
 3. 按 `lib/core.ps1` 的 `cache_path` 规则，把缓存文件从「改写后 url 的 key」改回「原始 url 的 key」
 
-第 3 步是关键：改完之后 `scoop install <app>` 会直接 `Loading ... from cache`，而且应用仍挂在原 bucket 上（不像 `scoop install <临时 json>` 会把 Source 记成临时路径）。
+第 3 步是关键：改完之后 `scoop install <app>` / `scoop update <app>` 会直接 `Loading ... from cache`，而且应用仍挂在原 bucket 上（不像 `scoop install <临时 json>` 会把 Source 记成临时路径）。
 
 重复执行不会重复下载：下载前先按「原始 url 的 key」预检，全部命中就跳过（`-f` 可强制）；如果发现上一次留下的「前缀 url 的 key」副本，会顺手删掉，缓存里始终只有一份。
 
 选中的 manifest 与 `scoop cat` / `scoop install` 一致：多个 bucket 装了同名 manifest 时（例如 `3rd` 和 `sdoog` 都有 `StarRailCopilot`），按 `lib/buckets.ps1` 的 `Get-LocalBucket` 顺序（`buckets.json` 里的 known bucket 前插，其余按目录名排序）取第一个命中，不会把多份 manifest 混在一起。
 
 不含 GitHub 主机 URL 的包（`nodejs.org`、`aka.ms` 之类）会自动原样委托给普通 `scoop install`，不会被改写打断。
+
+## update 和 install 差在哪
+
+`update` 只是在同一套「改写 → 预下载 → 缓存 key 回正」之上，多做了几件 scoop 自己不会做的事：
+
+| 环节 | 做法 | 为什么 |
+|---|---|---|
+| 版本比对 | 读 `apps\<app>\current\scoop-manifest.json` 的 `version`，和 bucket 里的相同就不下载（`-f` 除外） | 不然「已经最新」也会白下一遍 |
+| 架构 | 显式按 `scoop-install.json` 里记的 `architecture` 预下载 | `libexec/scoop-update.ps1` 的 `update()` 沿用首次安装的架构，不用本机默认架构；架构猜错缓存 key 就对不上 |
+| `-k/--no-cache` | 直接原样委托给 scoop | 预灌的缓存会被忽略，改写就白费 |
+| `*` / `-a` | 遍历 `apps\` 下所有已装 app（排除 scoop 本体），逐个比对版本并预下载，最后一次性 `scoop update '*'` | 一次搞定全部；某个 app 预下载失败会列出来并继续，那个包由 scoop 自己直连下 |
+| nightly / 从 url 装的（`scoop install foo@1.2.3`） | 原样委托 | 版本在下载时才解析 / manifest 不在 bucket 里（scoop 自己也不会更新这类安装） |
+| `scoop hold` 住的 app | 跳过预下载 | scoop 本来就不会更新它 |
+
+单个 app 预下载失败时**不会**继续进 `scoop update`，而是直接报错退出，避免悄悄退回直连、让你以为走了网关。
 
 ## 失败重试
 
@@ -129,6 +147,25 @@ $ scoop gh download dust          # 第二次
 
 `c69fdbb` 正是 `sha256(原始 url)[:7]`，所以后续 `scoop install dust` 命中缓存。
 
+update（本机实测，`viu` 1.5.1 → 1.6.1）：
+
+```
+$ scoop gh update viu
+[viu] rewriting 1 url(s) -> https://gh-proxy.com
+INFO  Downloading 'viu' [64bit]
+Downloading https://gh-proxy.com/https://github.com/atanunq/viu/releases/download/v1.6.1/viu-x86_64-pc-windows-msvc.exe#/viu.exe (3.4 MB)...
+Checking hash of viu-x86_64-pc-windows-msvc.exe... OK.
+[viu] cache -> viu#1.6.1#1a9ef43.exe
+viu: 1.5.1 -> 1.6.1
+Updating 'viu' (1.5.1 -> 1.6.1)
+Loading viu-x86_64-pc-windows-msvc.exe from cache     # 没走直连
+'viu' (1.6.1) was installed successfully!
+
+$ scoop gh update viu            # 第二次
+[viu] already at 1.6.1, nothing to pre-cache
+viu: 1.6.1 (latest version)
+```
+
 ## 自动补全（配合 scoop-completion）
 
 补全功能已包含在本 app 里（`psmodule` 声明），安装后 `scoop gh` 的子命令、包名、开关都能 Tab 补全。
@@ -146,9 +183,11 @@ Import-Module scoop-gh-proxy
 
 | 输入 | 补全内容 |
 |---|---|
-| `scoop gh ` | `download` `install` |
+| `scoop gh ` | `download` `install` `update` |
 | `scoop gh download du` | 包名（远端 bucket + 已装） |
+| `scoop gh update ` | 已装的包名 + `*` |
 | `scoop gh install dust -` | `--arch --force --global --independent --no-cache --no-update-scoop --proxy --skip-hash-check` |
+| `scoop gh update dust -` | `--all --force --global --independent --no-cache --quiet --proxy --skip-hash-check`（没有 `--arch`） |
 | `scoop gh install dust --arch ` | `32bit 64bit arm64` |
 | `scoop gh install dust --arch=` | `--arch=32bit --arch=64bit --arch=arm64` |
 
@@ -156,6 +195,9 @@ Import-Module scoop-gh-proxy
 
 - 脚本文件必须存成 **UTF-8 带 BOM**。无 BOM 时 PS 5.1 会把中文注释按 ANSI 解码，在 `param()` 的 `)` 处报 `ParserError: UnexpectedToken`。
 - 运行时输出一律用英文：脚本注释可以是中文，但 `Write-Host` 的内容走控制台编码，中文在 MSYS/Git Bash 之类的管道里会变乱码。
+- `param()` 里的位置参数不能叫 `$Action` / `$App`：PowerShell 会把 `-a` 当成这俩的前缀，报 `parameter name 'a' is ambiguous`，而 `-a` 正是 scoop 自己的 `--all` / `--arch`。现在叫 `$Cmd` / `$Name`。
+- `scoop update` 和 `scoop download` 的 `-a` 含义不同（前者 `--all`，后者 `--arch` 且要带值），`scoop update` 也不支持 `--arch` / `-u` / `-g` 以外的 download 开关；脚本里分开解析后再各自透传。update 的架构固定沿用首次安装，想换架构得重新 `scoop install`。
+- 传给重试包装的 scriptblock 里别用和包装函数参数相近的变量名：PowerShell 的 scriptblock 不是闭包，它在**调用处**的作用域链里查变量（踩过一次 `$step` 撞上参数 `$Step`，`@step` 把 scriptblock 文本当参数塞给 scoop）。
 - **`scoop gh` 失败时 `$LASTEXITCODE` 仍是 0**，这是 scoop 本体的问题：`bin/scoop.ps1:41-48` 对子命令只 `exec` 不 `exit`，`scoop install 不存在的包` 也返回 0。要在脚本里判成败，抓输出里的 `cache ready` / `installed successfully`。
 - 网关对非 GitHub 主机普遍返回它自己的 404 页，所以不要把网关设成系统级反代或 PAC 默认出口。
 - 不会影响 `git clone` / bucket 更新这类 git 流量，那属于另一个改写点（`git config url.<网关>/<前缀>.insteadOf`，注意它会连 push 一起改写）。

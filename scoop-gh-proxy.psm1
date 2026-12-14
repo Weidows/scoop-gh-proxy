@@ -13,11 +13,33 @@ if (-not (Get-Module scoop-completion)) {
 }
 
 # scoop gh 支持的开关（与 scoop-gh-proxy 实际透传的一致）
-$script:GhSubcommands = @('download', 'install')
-$script:GhLongParams = @('--arch', '--force', '--skip-hash-check', '--no-update-scoop',
-    '--global', '--independent', '--no-cache', '--proxy',
-    '--retries', '--no-retry', '--fallback-proxy', '--no-fallback-proxy')
-$script:GhShortParams = @('-a', '-f', '-s', '-u', '-g', '-i', '-k')
+# update 的开关表和 download / install 不同：-a 在 update 里是 --all，
+# 而 update 不认 -u / --arch（架构沿用首次安装时记下的），所以分开列。
+$script:GhSubcommands = @('download', 'install', 'update')
+$script:GhParams = @{
+    download = @{
+        Long  = @('--arch', '--force', '--skip-hash-check', '--no-update-scoop',
+            '--proxy', '--retries', '--no-retry', '--fallback-proxy', '--no-fallback-proxy')
+        Short = @('-a', '-f', '-s', '-u')
+    }
+    install  = @{
+        Long  = @('--arch', '--force', '--skip-hash-check', '--no-update-scoop', '--global',
+            '--independent', '--no-cache', '--proxy',
+            '--retries', '--no-retry', '--fallback-proxy', '--no-fallback-proxy')
+        Short = @('-a', '-f', '-s', '-u', '-g', '-i', '-k')
+    }
+    update   = @{
+        Long  = @('--force', '--skip-hash-check', '--global', '--independent', '--no-cache',
+            '--quiet', '--all', '--proxy',
+            '--retries', '--no-retry', '--fallback-proxy', '--no-fallback-proxy')
+        Short = @('-f', '-s', '-g', '-i', '-k', '-q', '-a')
+    }
+}
+
+function script:Get-GhParams($sub) {
+    if ($script:GhParams.ContainsKey($sub)) { return $script:GhParams[$sub] }
+    return @{ Long = @(); Short = @() }
+}
 
 function script:Get-ScoopAliasNames {
     @('scoop', 'scoop.ps1', 'scoop.cmd') +
@@ -39,6 +61,13 @@ function script:Get-GhPackages($filter) {
         param($f)
         @(ScoopRemotePackages $f) + @(ScoopLocalPackages $f)
     } $filter | Where-Object { $_ } | Sort-Object -Unique
+}
+
+# scoop gh update 只对已装的 app 有意义
+function script:Get-GhInstalledPackages($filter) {
+    $mod = Get-Module scoop-completion
+    if (-not $mod) { return @() }
+    & $mod { param($f) @(ScoopLocalPackages $f) } $filter | Where-Object { $_ } | Sort-Object -Unique
 }
 
 function script:Get-GhCompletion($argList) {
@@ -68,18 +97,20 @@ function script:Get-GhCompletion($argList) {
     }
 
     if ($sub -notin $script:GhSubcommands) { return @() }
+    $params = Get-GhParams $sub
+    $isUpdate = $sub -eq 'update'
 
     # 最后一个 token 是正在补全的词
     $last = if ($endsWithSpace) { '' } else { $rest[-1] }
     $prior = if ($endsWithSpace) { $rest } elseif ($rest.Count -gt 1) { $rest[0..($rest.Count - 2)] } else { @() }
 
-    # 上一个词是 --arch / -a → 补架构值
-    if ($prior.Count -ge 1 -and $prior[-1] -in @('-a', '--arch')) {
+    # 上一个词是 --arch / -a → 补架构值（update 的 -a 是 --all，不补架构）
+    if (!$isUpdate -and $prior.Count -ge 1 -and $prior[-1] -in @('-a', '--arch')) {
         return @('32bit', '64bit', 'arm64') | Where-Object { $_ -like "$last*" }
     }
 
     # 正在补 --xxx=<TAB>
-    if ($last -match '^--arch=') {
+    if (!$isUpdate -and $last -match '^--arch=') {
         return @('32bit', '64bit', 'arm64') | ForEach-Object { "--arch=$_" } |
             Where-Object { $_ -like "$last*" }
     }
@@ -96,19 +127,23 @@ function script:Get-GhCompletion($argList) {
     # 正在补开关
     if ($last.StartsWith('-')) {
         return @(
-            ($script:GhLongParams | Where-Object { $_ -like "$last*" })
-            ($script:GhShortParams | Where-Object { $_ -like "$last*" })
+            ($params.Long | Where-Object { $_ -like "$last*" })
+            ($params.Short | Where-Object { $_ -like "$last*" })
         ) | Where-Object { $_ } | Sort-Object -Unique
     }
 
     # 包名已经给过了：后续只补开关，别再重复补包名
     $appGiven = @($prior | Where-Object { $_ -notlike '-*' }).Count -ge 1
     if ($appGiven) {
-        return @($script:GhLongParams) + @($script:GhShortParams) |
+        return @($params.Long) + @($params.Short) |
             Where-Object { $_ -like "$last*" } | Sort-Object -Unique
     }
 
-    # 补包名：download / install 都用远端 + 本地
+    # 补包名：update 只列已装的（外加 '*'），download / install 用远端 + 本地
+    if ($isUpdate) {
+        $pkgs = @(Get-GhInstalledPackages $last) + @('*')
+        return $pkgs | Where-Object { $_ -like "$last*" } | Sort-Object -Unique
+    }
     return (Get-GhPackages $last)
 }
 

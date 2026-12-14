@@ -43,8 +43,22 @@ jobs:
           $code = $LASTEXITCODE
           $global:LASTEXITCODE = 0          # 无参数的用法分支会 exit 1，别让它污染本 step 的退出码
           if ($out -notmatch 'Usage: scoop gh') { throw "unexpected output: $out" }
+          if ($out -notmatch 'update') { throw "usage 里没提到 update: $out" }
           if ($code -ne 1) { throw "expected exit code 1, got $code" }
           'Usage OK'
+
+      - name: 参数绑定冒烟测试
+        shell: pwsh
+        run: |
+          # -a 必须能被当成透传参数，而不是撞上 $Action / $App 的前缀报 ambiguous。
+          # 用一个空的 scoop root，让它走到「没有已装 app」就停，不碰真实 scoop。
+          $scoopdir = Join-Path $env:RUNNER_TEMP 'gh-empty'
+          New-Item -ItemType Directory -Force -Path (Join-Path $scoopdir 'apps') | Out-Null
+          $out = & ./scoop-gh.ps1 update -a *>&1 | Out-String
+          $global:LASTEXITCODE = 0
+          if ($out -match 'ambiguous') { throw "-a 被当成参数名前缀了: $out" }
+          if ($out -notmatch 'no installed app') { throw "没走到多 app 分支: $out" }
+          'Arg binding OK'
 
       - name: 补全模块冒烟测试
         shell: pwsh
@@ -54,11 +68,18 @@ jobs:
           $line = 'scoop gh '
           $r = [System.Management.Automation.CommandCompletion]::CompleteInput($line, $line.Length, $null)
           $items = @($r.CompletionMatches | ForEach-Object { $_.CompletionText })
-          if ($items -notcontains 'download' -or $items -notcontains 'install') {
-            throw "scoop gh 补全异常: $($items -join ' ')"
+          foreach ($sub in @('download', 'install', 'update')) {
+            if ($items -notcontains $sub) { throw "scoop gh 补全缺少 $sub : $($items -join ' ')" }
           }
           $line2 = 'scoop gh install dust --arch '
           $r2 = [System.Management.Automation.CommandCompletion]::CompleteInput($line2, $line2.Length, $null)
           $arch = @($r2.CompletionMatches | ForEach-Object { $_.CompletionText })
           if ($arch -notcontains '64bit') { throw "arch 值补全异常: $($arch -join ' ')" }
+          # update 不认 --arch（架构沿用首次安装），但要有 --all。
+          # 用 '--a' 而不是裸 '-'：PS 5.1 的 CompleteInput 对裸 '-' 不返回任何项（PS7 才返回）。
+          $line3 = 'scoop gh update dust --a'
+          $r3 = [System.Management.Automation.CommandCompletion]::CompleteInput($line3, $line3.Length, $null)
+          $upd = @($r3.CompletionMatches | ForEach-Object { $_.CompletionText })
+          if ($upd -notcontains '--all') { throw "update 开关补全缺少 --all: $($upd -join ' ')" }
+          if ($upd -contains '--arch') { throw "update 不该出现 --arch: $($upd -join ' ')" }
           'Completion OK'
